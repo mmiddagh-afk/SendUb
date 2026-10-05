@@ -6,19 +6,16 @@ import android.content.Intent
 import android.os.Bundle
 import android.util.Log
 import android.widget.Toast
-import kotlinx.coroutines.*
 
 /**
  * Transparent Activity that intercepts navigation Intents from Uber Driver,
- * parses coordinates, transmits them to Device B over local TCP socket, and finishes immediately.
+ * parses coordinates, hands them to [SenderDispatcher] (process-wide scope) and finishes immediately.
  */
 class SenderInterceptorActivity : Activity() {
 
     companion object {
         private const val TAG = "SendUbInterceptor"
     }
-
-    private val activityScope = CoroutineScope(Dispatchers.Main + Job())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -32,12 +29,7 @@ class SenderInterceptorActivity : Activity() {
     }
 
     private fun processIntent(incomingIntent: Intent?) {
-        val rawData = incomingIntent?.dataString
-            ?: incomingIntent?.getStringExtra(Intent.EXTRA_TEXT)
-            ?: incomingIntent?.extras?.let { bundle ->
-                bundle.keySet().joinToString(", ") { key -> "$key=${bundle.get(key)}" }
-            } ?: "Sin datos"
-
+        val rawData = describeRawIntent(incomingIntent)
         val action = incomingIntent?.action ?: "Sin acción"
         val logInfo = "Acción: $action | Data: $rawData"
         Log.d(TAG, logInfo)
@@ -54,53 +46,27 @@ class SenderInterceptorActivity : Activity() {
                 "SendUb: Intent recibido sin coordenadas válidas:\n$rawData",
                 Toast.LENGTH_LONG
             ).show()
-            finish()
+            finishAndRemoveTask()
             return
         }
 
-        // Target IP resolution with automatic Gateway fallback
-        var receiverIp = prefs.getString("receiver_ip", "")?.trim() ?: ""
-        if (receiverIp.isBlank()) {
-            receiverIp = NetworkUtils.getGatewayIp(this) ?: "192.168.43.1"
-        }
-
-        val receiverPort = prefs.getInt("receiver_port", 8888)
-        val showToasts = prefs.getBoolean("show_toasts", true)
-
-        activityScope.launch {
-            val client = TcpClient(connectTimeoutMs = 1200, readTimeoutMs = 1200)
-            val result = withTimeoutOrNull(2500) {
-                client.sendPayloadWithRetry(receiverIp, receiverPort, payload, maxRetries = 2)
-            }
-
-            if (showToasts) {
-                if (result != null && result.isSuccess) {
-                    val coordText = if (payload.lat != null && payload.lng != null) {
-                        "${String.format("%.4f", payload.lat)}, ${String.format("%.4f", payload.lng)}"
-                    } else {
-                        payload.query ?: "Destino"
-                    }
-                    Toast.makeText(
-                        applicationContext,
-                        "🚀 Coordenadas enviadas a Auto ($receiverIp): $coordText",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                } else {
-                    val errorMsg = result?.exceptionOrNull()?.message ?: "Timeout de conexión a $receiverIp:$receiverPort"
-                    Toast.makeText(
-                        applicationContext,
-                        "❌ Error de envío a $receiverIp: $errorMsg",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-            }
-
-            finishAndRemoveTask()
-        }
+        // The send runs in a process-wide scope: finishing this Activity no longer cancels it.
+        SenderDispatcher.dispatch(this, payload)
+        finishAndRemoveTask()
     }
 
-    override fun onDestroy() {
-        super.onDestroy()
-        activityScope.cancel()
+    private fun describeRawIntent(intent: Intent?): String {
+        if (intent == null) return "Sin datos"
+        intent.dataString?.let { return it }
+        // Extras from third-party apps may contain unknown Parcelables -> BadParcelableException
+        return try {
+            intent.getStringExtra(Intent.EXTRA_TEXT)
+                ?: intent.extras?.let { bundle ->
+                    bundle.keySet().joinToString(", ") { key -> "$key=${bundle.getString(key) ?: "?"}" }
+                }
+                ?: "Sin datos"
+        } catch (e: Exception) {
+            "Extras ilegibles: ${e.javaClass.simpleName}"
+        }
     }
 }
