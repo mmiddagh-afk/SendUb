@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.BufferedReader
+import java.io.IOException
 import java.io.InputStreamReader
 import java.io.PrintWriter
 import java.net.*
@@ -30,7 +31,7 @@ class TcpServer(
     }
 
     private var serverSocket: ServerSocket? = null
-    private var isRunning = false
+    @Volatile private var isRunning = false
     private val serverScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     private val _payloadFlow = MutableSharedFlow<NavigationPayload>(extraBufferCapacity = 10)
@@ -45,8 +46,10 @@ class TcpServer(
 
         serverScope.launch {
             try {
-                serverSocket = ServerSocket(port).apply {
+                serverSocket = ServerSocket().apply {
+                    // reuseAddress only takes effect if set BEFORE bind()
                     reuseAddress = true
+                    bind(InetSocketAddress(port))
                 }
                 _serverState.value = "En escucha en puerto $port"
                 Log.d(TAG, "Servidor TCP iniciado en puerto $port")
@@ -64,6 +67,7 @@ class TcpServer(
                     }
                 }
             } catch (e: Exception) {
+                isRunning = false
                 _serverState.value = "Error: ${e.message}"
                 Log.e(TAG, "Error iniciando Servidor TCP: ${e.message}")
             }
@@ -76,7 +80,7 @@ class TcpServer(
             val reader = BufferedReader(InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8))
             val writer = PrintWriter(socket.getOutputStream(), true)
 
-            val rawData = reader.readLine()
+            val rawData = reader.readLineLimited(maxBufferSize)
             if (!rawData.isNullOrBlank()) {
                 if (rawData.trim() == "PING") {
                     writer.println("PONG")
@@ -106,6 +110,23 @@ class TcpServer(
         } catch (_: Exception) { }
         serverSocket = null
         serverScope.cancel()
+    }
+}
+
+/**
+ * Reads one line but aborts if it exceeds [maxChars] (protects against memory exhaustion
+ * from a client that never sends a newline).
+ */
+private fun BufferedReader.readLineLimited(maxChars: Int): String? {
+    val sb = StringBuilder()
+    while (true) {
+        val c = read()
+        if (c == -1) return if (sb.isEmpty()) null else sb.toString()
+        if (c == '\n'.code) return sb.toString()
+        if (c != '\r'.code) {
+            sb.append(c.toChar())
+            if (sb.length > maxChars) throw IOException("Payload excede $maxChars caracteres")
+        }
     }
 }
 
@@ -225,31 +246,27 @@ class UdpDiscoveryBeacon(
     private val udpPort: Int = 8889
 ) {
     private var socket: DatagramSocket? = null
-    private var isRunning = false
+    @Volatile private var isRunning = false
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     fun start(gatewayHint: String? = null) {
         if (isRunning) return
-        isRunning = true
 
-        try {
-            socket = DatagramSocket(udpPort).apply {
-                broadcast = true
-                reuseAddress = true
-            }
-        } catch (_: Exception) {
-            try {
-                socket = DatagramSocket().apply { broadcast = true }
-            } catch (_: Exception) { }
+        socket = openSocket()
+        if (socket == null) {
+            // Without a socket the loops below would busy-spin; stay stopped instead.
+            return
         }
+        isRunning = true
 
         // 1. Listen for PROBE requests
         scope.launch {
             val buffer = ByteArray(512)
             while (isActive && isRunning) {
+                val s = socket ?: break
                 try {
                     val packet = DatagramPacket(buffer, buffer.size)
-                    socket?.receive(packet)
+                    s.receive(packet)
                     val msg = String(packet.data, 0, packet.length, StandardCharsets.UTF_8).trim()
 
                     if (msg == "SENDUB_PROBE") {
@@ -261,15 +278,19 @@ class UdpDiscoveryBeacon(
                             packet.address,
                             packet.port
                         )
-                        socket?.send(replyPacket)
+                        s.send(replyPacket)
                     }
-                } catch (_: Exception) { }
+                } catch (_: Exception) {
+                    // Avoid a tight loop on repeated socket errors
+                    if (isRunning) delay(200)
+                }
             }
         }
 
         // 2. Announce directly to Gateway and Broadcast every 2s
         scope.launch {
             while (isActive && isRunning) {
+                val s = socket ?: break
                 try {
                     val broadcastMsg = "SENDUB_BEACON:$tcpPort"
                     val bytes = broadcastMsg.toByteArray(StandardCharsets.UTF_8)
@@ -281,7 +302,7 @@ class UdpDiscoveryBeacon(
                         InetAddress.getByName("255.255.255.255"),
                         udpPort
                     )
-                    socket?.send(broadcastPacket)
+                    s.send(broadcastPacket)
 
                     // Target B: Hotspot Host Unicast (192.168.43.1 / Gateway)
                     val gateway = gatewayHint ?: "192.168.43.1"
@@ -291,10 +312,31 @@ class UdpDiscoveryBeacon(
                         InetAddress.getByName(gateway),
                         udpPort
                     )
-                    socket?.send(gatewayPacket)
+                    s.send(gatewayPacket)
                 } catch (_: Exception) { }
                 delay(2000)
             }
+        }
+    }
+
+    /** Binds udpPort with reuseAddress set BEFORE bind; falls back to an ephemeral port. */
+    private fun openSocket(): DatagramSocket? {
+        try {
+            val bound = DatagramSocket(null as SocketAddress?)
+            try {
+                bound.reuseAddress = true
+                bound.broadcast = true
+                bound.bind(InetSocketAddress(udpPort))
+                return bound
+            } catch (_: Exception) {
+                bound.close()
+            }
+        } catch (_: Exception) { }
+
+        return try {
+            DatagramSocket().apply { broadcast = true }
+        } catch (_: Exception) {
+            null
         }
     }
 
