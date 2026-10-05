@@ -4,6 +4,7 @@ import android.app.*
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
@@ -11,6 +12,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -43,10 +45,9 @@ class ReceiverService : Service() {
         }
 
         fun stopService(context: Context) {
-            val intent = Intent(context, ReceiverService::class.java).apply {
-                action = ACTION_STOP
-            }
-            context.startService(intent)
+            // stopService() never (re)creates the service. startService(ACTION_STOP) did,
+            // and can throw IllegalStateException from background on Android 8+.
+            context.stopService(Intent(context, ReceiverService::class.java))
         }
 
         fun toggleService(context: Context) {
@@ -83,7 +84,17 @@ class ReceiverService : Service() {
             }
             else -> {
                 _isServiceRunningFlow.value = true
-                startForeground(NOTIFICATION_ID, buildStatusNotification("Servidor TCP en escucha activa"))
+                val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                } else {
+                    0
+                }
+                ServiceCompat.startForeground(
+                    this,
+                    NOTIFICATION_ID,
+                    buildStatusNotification("Servidor TCP en escucha activa"),
+                    fgsType
+                )
                 startServers()
             }
         }
@@ -125,14 +136,7 @@ class ReceiverService : Service() {
         val mapIntent: Intent = when (preferredMap) {
             "waze" -> buildWazeIntent(payload)
             "maps" -> buildGoogleMapsIntent(payload)
-            "chooser" -> buildChooserIntent(payload)
-            else -> {
-                if (payload.targetApp == NavigationPayload.TARGET_WAZE) {
-                    buildWazeIntent(payload)
-                } else {
-                    buildGoogleMapsIntent(payload)
-                }
-            }
+            else -> buildChooserIntent(payload)
         }
 
         mapIntent.addFlags(
@@ -141,34 +145,45 @@ class ReceiverService : Service() {
             Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
         )
 
-        val info = if (payload.lat != null && payload.lng != null) {
-            "${String.format("%.4f", payload.lat)}, ${String.format("%.4f", payload.lng)}"
-        } else {
-            payload.query ?: "Destino"
+        val info = SenderDispatcher.describe(payload)
+        val fallbackIntent = buildGeoFallbackIntent(payload)
+
+        // Android 10+: a blocked background startActivity() does NOT throw, it is silently dropped.
+        // With overlay permission (SYSTEM_ALERT_WINDOW) background launches are allowed -> launch directly.
+        // Without it -> full-screen notification only. Never both (avoids double launch).
+        val canLaunchDirectly = Settings.canDrawOverlays(this)
+        val launched = canLaunchDirectly &&
+            (tryStartActivity(mapIntent) || tryStartActivity(fallbackIntent))
+
+        if (!launched) {
+            // Use an intent that actually resolves (e.g. Waze may not be installed)
+            val notificationIntent = if (mapIntent.resolveActivity(packageManager) != null) mapIntent else fallbackIntent
+            dispatchHighPriorityNavNotification(notificationIntent, info)
         }
 
-        // Layer 1: Direct startActivity (works when overlay permission is granted or active)
-        try {
-            startActivity(mapIntent)
-            Log.d(TAG, "startActivity exitoso para: $info")
-        } catch (e: Exception) {
-            Log.w(TAG, "startActivity directo falló (posible bloqueo de fondo): ${e.message}")
-            try {
-                val fallbackUri = if (payload.lat != null && payload.lng != null) {
-                    Uri.parse("geo:${payload.lat},${payload.lng}?q=${payload.lat},${payload.lng}")
-                } else {
-                    Uri.parse("geo:0,0?q=${Uri.encode(payload.query ?: "")}")
-                }
-                val fallbackIntent = Intent(Intent.ACTION_VIEW, fallbackUri).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                startActivity(fallbackIntent)
-            } catch (_: Exception) { }
-        }
-
-        // Layer 2: High-Priority FullScreenIntent Notification (bypasses Android 10+ background activity launch restrictions)
-        dispatchHighPriorityNavNotification(mapIntent, info)
         updateStatusNotification("Destino recibido: $info")
+    }
+
+    private fun tryStartActivity(intent: Intent): Boolean {
+        return try {
+            startActivity(intent)
+            Log.d(TAG, "startActivity exitoso: ${intent.data ?: intent.action}")
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "startActivity falló: ${e.message}")
+            false
+        }
+    }
+
+    private fun buildGeoFallbackIntent(payload: NavigationPayload): Intent {
+        val uri = if (payload.lat != null && payload.lng != null) {
+            Uri.parse("geo:${payload.lat},${payload.lng}?q=${payload.lat},${payload.lng}")
+        } else {
+            Uri.parse("geo:0,0?q=${Uri.encode(payload.query ?: "")}")
+        }
+        return Intent(Intent.ACTION_VIEW, uri).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
     }
 
     private fun dispatchHighPriorityNavNotification(mapIntent: Intent, infoText: String) {
