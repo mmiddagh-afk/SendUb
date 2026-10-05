@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="0.75"
+        android:scaleY="0.75"
+        android:translateX="13.5"
+        android:translateY="13.5">
+
+        <!-- Outer Radio Wave Circle 1 -->
+        <path
+            android:fillColor="#00000000"
+            android:strokeColor="#00B0FF"
+            android:strokeWidth="2.5"
+            android:strokeAlpha="0.4"
+            android:pathData="M 30,30 A 34,34 0 0,1 78,30" />
+
+        <!-- Outer Radio Wave Circle 2 -->
+        <path
+            android:fillColor="#00000000"
+            android:strokeColor="#00E676"
+            android:strokeWidth="3.0"
+            android:strokeAlpha="0.7"
+            android:pathData="M 38,38 A 23,23 0 0,1 70,38" />
+
+        <!-- Dynamic Speed Navigation Arrow (Emerald Gradient Tint) -->
+        <path
+            android:fillColor="#00E676"
+            android:pathData="M 54,20 L 76,74 L 54,62 L 32,74 Z" />
+
+        <!-- Arrow Inner Core Accent (Electric Blue) -->
+        <path
+            android:fillColor="#00B0FF"
+            android:pathData="M 54,26 L 68,66 L 54,58 L 40,66 Z" />
+
+        <!-- Car / Android Auto Wheel Hub Base -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M 48,82 L 60,82 A 6,6 0 0,1 54,88 Z" />
+    </group>
+</vector>

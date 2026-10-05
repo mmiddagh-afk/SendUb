@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SendUb</string>
+    <string name="accessibility_service_desc">SendUb intercepta automáticamente las rutas enviadas por Yango Pro / Uber hacia Google Maps o Waze, las reenvía a Android Auto en tu segundo teléfono y minimiza la app en este dispositivo para mantenerte en la app de conductor.</string>
+</resources>
