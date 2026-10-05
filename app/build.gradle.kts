@@ -1,7 +1,17 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+// Signing secrets live in local.properties (git-ignored) or environment variables.
+val localProps = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.exists()) file.inputStream().use { load(it) }
+}
+
+fun secret(name: String): String? = localProps.getProperty(name) ?: System.getenv(name)
 
 android {
     namespace = "com.sendub.app"
@@ -11,8 +21,8 @@ android {
         applicationId = "com.sendub.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -23,9 +33,9 @@ android {
     signingConfigs {
         create("release") {
             storeFile = file("${rootDir}/sendub-release.jks")
-            storePassword = System.getenv("SENDUB_STORE_PASSWORD")
-            keyAlias = "sendub"
-            keyPassword = System.getenv("SENDUB_KEY_PASSWORD")
+            storePassword = secret("SENDUB_STORE_PASSWORD")
+            keyAlias = secret("SENDUB_KEY_ALIAS") ?: "sendub"
+            keyPassword = secret("SENDUB_KEY_PASSWORD")
             enableV1Signing = true
             enableV2Signing = true
         }
@@ -59,6 +69,9 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 dependencies {
@@ -75,4 +88,8 @@ dependencies {
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.0")
+
+    testImplementation("junit:junit:4.13.2")
+    // Real org.json for JVM unit tests (android.jar only ships stubs)
+    testImplementation("org.json:json:20231013")
 }
