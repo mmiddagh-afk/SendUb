@@ -77,6 +77,7 @@ fun SendUbAppScreen() {
     var isSenderMode by remember { mutableStateOf(prefs.getBoolean("is_sender_mode", true)) }
     var targetIp by remember { mutableStateOf(prefs.getString("receiver_ip", "") ?: "") }
     var targetPort by remember { mutableStateOf(prefs.getInt("receiver_port", 8888).toString()) }
+    val isPortValid = targetPort.toIntOrNull()?.let { it in 1..65535 } == true
     var preferredMap by remember { mutableStateOf(prefs.getString("preferred_map", "chooser") ?: "chooser") }
     var showToasts by remember { mutableStateOf(prefs.getBoolean("show_toasts", true)) }
     var lastIntercepted by remember { mutableStateOf(prefs.getString("last_intercepted_intent", "Ningún intent recibido aún") ?: "") }
@@ -122,6 +123,7 @@ fun SendUbAppScreen() {
 
     fun refreshPermissions() {
         localIpAddress = NetworkUtils.getLocalIpAddress() ?: "192.168.43.1"
+        lastIntercepted = prefs.getString("last_intercepted_intent", "Ningún intent recibido aún") ?: ""
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             hasOverlayPermission = Settings.canDrawOverlays(context)
         }
@@ -160,9 +162,11 @@ fun SendUbAppScreen() {
             liveLatencyMs = null
             return@LaunchedEffect
         }
+        // Debounce: this effect restarts on every keystroke in the IP / port fields
+        kotlinx.coroutines.delay(800)
         while (true) {
             connectionStatus = "CHECKING"
-            val port = targetPort.toIntOrNull() ?: 8888
+            val port = targetPort.toIntOrNull()?.takeIf { it in 1..65535 } ?: 8888
             val client = TcpClient(connectTimeoutMs = 1200, readTimeoutMs = 1200)
             val res = client.ping(targetIp.trim(), port)
             if (res.isSuccess) {
@@ -180,7 +184,7 @@ fun SendUbAppScreen() {
         prefs.edit().apply {
             putBoolean("is_sender_mode", isSenderMode)
             putString("receiver_ip", targetIp.trim())
-            putInt("receiver_port", targetPort.toIntOrNull() ?: 8888)
+            putInt("receiver_port", targetPort.toIntOrNull()?.takeIf { it in 1..65535 } ?: 8888)
             putString("preferred_map", preferredMap)
             putBoolean("show_toasts", showToasts)
             apply()
@@ -759,6 +763,10 @@ fun SendUbAppScreen() {
                         value = targetPort,
                         onValueChange = { targetPort = it; saveConfig() },
                         label = { Text("Puerto TCP") },
+                        isError = !isPortValid,
+                        supportingText = if (!isPortValid) {
+                            { Text("Puerto inválido (1-65535)") }
+                        } else null,
                         modifier = Modifier.weight(1f),
                         singleLine = true
                     )
