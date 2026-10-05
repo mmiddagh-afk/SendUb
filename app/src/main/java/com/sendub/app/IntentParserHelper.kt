@@ -6,6 +6,7 @@ import android.os.Bundle
 import org.json.JSONObject
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
+import java.util.regex.Matcher
 import java.util.regex.Pattern
 
 /**
@@ -75,8 +76,28 @@ object IntentParserHelper {
     private val YANDEX_LAT_LON_REGEX = Pattern.compile("(?:lat_to|lat)=(-?\\d{1,3}\\.\\d+).*?(?:lon_to|lon)=(-?\\d{1,3}\\.\\d+)", Pattern.CASE_INSENSITIVE)
     private val YANDEX_LON_LAT_REGEX = Pattern.compile("(?:lon_to|lon)=(-?\\d{1,3}\\.\\d+).*?(?:lat_to|lat)=(-?\\d{1,3}\\.\\d+)", Pattern.CASE_INSENSITIVE)
 
+    // Yandex Maps route: rtext=lat,lon~lat,lon (LAT first; destination is the LAST point)
+    private val YANDEX_RTEXT_REGEX = Pattern.compile("rtext=([^&#]+)", Pattern.CASE_INSENSITIVE)
+
+    // Yandex Maps point: pt=lon,lat (LON first)
+    private val YANDEX_PT_REGEX = Pattern.compile("pt=(-?\\d{1,3}\\.\\d+)[,\\s]+(-?\\d{1,3}\\.\\d+)")
+
+    // Yandex Maps center: ll=lon,lat (LON first) — must be handled before the generic PARAM_COORD_REGEX
+    private val YANDEX_LL_REGEX = Pattern.compile("[?&]ll=(-?\\d{1,3}\\.\\d+)[,\\s]+(-?\\d{1,3}\\.\\d+)")
+
     // 2GIS route search: to/lon,lat or to/lat,lng
     private val DGIS_TO_REGEX = Pattern.compile("(?:to\\/|to=)(-?\\d{1,3}\\.\\d+)[,\\s]+(-?\\d{1,3}\\.\\d+)", Pattern.CASE_INSENSITIVE)
+
+    // Google Maps @lat,lng in URL path (camera center, NOT the destination on /dir/ URLs)
+    private val GOOGLE_AT_REGEX = Pattern.compile("@(-?\\d{1,3}\\.\\d+),(-?\\d{1,3}\\.\\d+)")
+
+    // Google Maps directions path: /maps/dir/<origin>/<destination>/@...
+    private const val GOOGLE_DIR_MARKER = "/maps/dir/"
+
+    // Open Location Code (Plus Code), e.g. "87G8+2Q" or "6PH57VP3+PR"
+    private val PLUS_CODE_REGEX = Pattern.compile("\\b([23456789CFGHJMPQRVWX]{4,8}\\+[23456789CFGHJMPQRVWX]{2,3})\\b", Pattern.CASE_INSENSITIVE)
+
+    private val QUERY_EXTRACT_REGEX = Pattern.compile("(?:q|daddr|destination|query)=([^&]+)", Pattern.CASE_INSENSITIVE)
 
     fun parse(intent: Intent?): NavigationPayload? {
         if (intent == null) return null
@@ -92,9 +113,10 @@ object IntentParserHelper {
         }
 
         // 2. Inspect Intent.extras Bundle
-        val extras: Bundle? = intent.extras
+        // Third-party extras may contain unknown Parcelables -> BadParcelableException on access.
+        val extras: Bundle? = try { intent.extras } catch (_: Exception) { null }
         if (extras != null) {
-            val parsedFromExtras = parseExtras(extras)
+            val parsedFromExtras = try { parseExtras(extras) } catch (_: Exception) { null }
             if (parsedFromExtras != null && parsedFromExtras.isValid()) {
                 return parsedFromExtras
             }
@@ -120,117 +142,117 @@ object IntentParserHelper {
 
         // A. Yandex Navigator & Maps (Yango Pro)
         if (decoded.contains("yandexnavi", ignoreCase = true) || decoded.contains("yandexmaps", ignoreCase = true) || decoded.contains("yandex.ru", ignoreCase = true) || decoded.contains("yandex.com", ignoreCase = true)) {
-            // Check explicit lat_to and lon_to
-            val yandexMatcher1 = YANDEX_LAT_LON_REGEX.matcher(decoded)
-            if (yandexMatcher1.find()) {
-                val lat = yandexMatcher1.group(1)?.toDoubleOrNull()
-                val lng = yandexMatcher1.group(2)?.toDoubleOrNull()
-                if (lat != null && lng != null && isValidCoord(lat, lng)) {
-                    return NavigationPayload(lat = lat, lng = lng, rawUri = rawInput)
-                }
+            // A1. Explicit lat_to / lon_to
+            firstMatch(YANDEX_LAT_LON_REGEX, decoded)?.let { m ->
+                payloadIfValid(lat = m.group(1)?.toDoubleOrNull(), lng = m.group(2)?.toDoubleOrNull(), rawInput = rawInput)?.let { return it }
             }
-            val yandexMatcher2 = YANDEX_LON_LAT_REGEX.matcher(decoded)
-            if (yandexMatcher2.find()) {
-                val lng = yandexMatcher2.group(1)?.toDoubleOrNull()
-                val lat = yandexMatcher2.group(2)?.toDoubleOrNull()
-                if (lat != null && lng != null && isValidCoord(lat, lng)) {
-                    return NavigationPayload(lat = lat, lng = lng, rawUri = rawInput)
+            firstMatch(YANDEX_LON_LAT_REGEX, decoded)?.let { m ->
+                payloadIfValid(lat = m.group(2)?.toDoubleOrNull(), lng = m.group(1)?.toDoubleOrNull(), rawInput = rawInput)?.let { return it }
+            }
+
+            // A2. Route rtext=lat,lon~lat,lon -> destination is the LAST point
+            firstMatch(YANDEX_RTEXT_REGEX, decoded)?.let { m ->
+                val destination = m.group(1)?.split('~')?.lastOrNull { it.isNotBlank() }
+                if (destination != null) {
+                    firstMatch(COORD_REGEX, destination)?.let { c ->
+                        payloadIfValid(lat = c.group(1)?.toDoubleOrNull(), lng = c.group(2)?.toDoubleOrNull(), rawInput = rawInput)?.let { return it }
+                    }
                 }
             }
 
-            // Check Yandex pt=lon,lat parameter
-            val ptMatcher = Pattern.compile("pt=(-?\\d{1,3}\\.\\d+)[,\\s]+(-?\\d{1,3}\\.\\d+)").matcher(decoded)
-            if (ptMatcher.find()) {
-                val p1 = ptMatcher.group(1)?.toDoubleOrNull()
-                val p2 = ptMatcher.group(2)?.toDoubleOrNull()
+            // A3. pt=lon,lat
+            firstMatch(YANDEX_PT_REGEX, decoded)?.let { m ->
+                val p1 = m.group(1)?.toDoubleOrNull()
+                val p2 = m.group(2)?.toDoubleOrNull()
                 if (p1 != null && p2 != null) {
                     val (lat, lng) = normalizeLatLon(p1, p2, isYandexOrder = true)
-                    if (isValidCoord(lat, lng)) {
-                        return NavigationPayload(lat = lat, lng = lng, rawUri = rawInput)
-                    }
+                    payloadIfValid(lat = lat, lng = lng, rawInput = rawInput)?.let { return it }
                 }
+            }
+
+            // A4. ll=lon,lat (LON first — the generic PARAM regex would read it swapped)
+            firstMatch(YANDEX_LL_REGEX, decoded)?.let { m ->
+                payloadIfValid(lat = m.group(2)?.toDoubleOrNull(), lng = m.group(1)?.toDoubleOrNull(), rawInput = rawInput)?.let { return it }
             }
         }
 
         // B. 2GIS (dgis://)
         if (decoded.contains("dgis", ignoreCase = true) || decoded.contains("2gis", ignoreCase = true)) {
-            val dgisMatcher = DGIS_TO_REGEX.matcher(decoded)
-            if (dgisMatcher.find()) {
-                val p1 = dgisMatcher.group(1)?.toDoubleOrNull()
-                val p2 = dgisMatcher.group(2)?.toDoubleOrNull()
+            firstMatch(DGIS_TO_REGEX, decoded)?.let { m ->
+                val p1 = m.group(1)?.toDoubleOrNull()
+                val p2 = m.group(2)?.toDoubleOrNull()
                 if (p1 != null && p2 != null) {
                     val (lat, lng) = normalizeLatLon(p1, p2, isYandexOrder = true)
-                    if (isValidCoord(lat, lng)) {
-                        return NavigationPayload(lat = lat, lng = lng, rawUri = rawInput)
-                    }
+                    payloadIfValid(lat = lat, lng = lng, rawInput = rawInput)?.let { return it }
                 }
             }
         }
 
         // C. Standard PARAM_COORD_REGEX (q=lat,lng, daddr=lat,lng, ll=lat,lng)
-        val paramMatcher = PARAM_COORD_REGEX.matcher(decoded)
-        if (paramMatcher.find()) {
-            val lat = paramMatcher.group(1)?.toDoubleOrNull()
-            val lng = paramMatcher.group(2)?.toDoubleOrNull()
-            if (lat != null && lng != null && isValidCoord(lat, lng)) {
-                return NavigationPayload(lat = lat, lng = lng, rawUri = rawInput)
-            }
+        firstMatch(PARAM_COORD_REGEX, decoded)?.let { m ->
+            payloadIfValid(lat = m.group(1)?.toDoubleOrNull(), lng = m.group(2)?.toDoubleOrNull(), rawInput = rawInput)?.let { return it }
         }
 
         // D. Direct geo:lat,lng
-        val geoMatcher = GEO_DIRECT_REGEX.matcher(decoded)
-        if (geoMatcher.find()) {
-            val lat = geoMatcher.group(1)?.toDoubleOrNull()
-            val lng = geoMatcher.group(2)?.toDoubleOrNull()
-            if (lat != null && lng != null && (lat != 0.0 || lng != 0.0) && isValidCoord(lat, lng)) {
-                return NavigationPayload(lat = lat, lng = lng, rawUri = rawInput)
+        firstMatch(GEO_DIRECT_REGEX, decoded)?.let { m ->
+            payloadIfValid(lat = m.group(1)?.toDoubleOrNull(), lng = m.group(2)?.toDoubleOrNull(), rawInput = rawInput, rejectZero = true)?.let { return it }
+        }
+
+        // E1. Google Maps directions path: destination is the LAST path segment before '@'
+        val dirIndex = decoded.indexOf(GOOGLE_DIR_MARKER, ignoreCase = true)
+        if (dirIndex >= 0) {
+            val destination = decoded.substring(dirIndex + GOOGLE_DIR_MARKER.length)
+                .substringBefore('@')
+                .substringBefore('?')
+                .split('/')
+                .map { it.trim() }
+                .lastOrNull { it.isNotEmpty() && !it.startsWith("data=") }
+            if (destination != null) {
+                firstMatch(COORD_REGEX, destination)?.let { c ->
+                    payloadIfValid(lat = c.group(1)?.toDoubleOrNull(), lng = c.group(2)?.toDoubleOrNull(), rawInput = rawInput)?.let { return it }
+                }
+                return NavigationPayload(query = destination, rawUri = rawInput)
             }
         }
 
-        // E. Google Maps @lat,lng in URL path
-        val atMatcher = Pattern.compile("@(-?\\d{1,3}\\.\\d+),(-?\\d{1,3}\\.\\d+)").matcher(decoded)
-        if (atMatcher.find()) {
-            val lat = atMatcher.group(1)?.toDoubleOrNull()
-            val lng = atMatcher.group(2)?.toDoubleOrNull()
-            if (lat != null && lng != null && isValidCoord(lat, lng)) {
-                return NavigationPayload(lat = lat, lng = lng, rawUri = rawInput)
-            }
+        // E2. Google Maps @lat,lng in URL path (place pages)
+        firstMatch(GOOGLE_AT_REGEX, decoded)?.let { m ->
+            payloadIfValid(lat = m.group(1)?.toDoubleOrNull(), lng = m.group(2)?.toDoubleOrNull(), rawInput = rawInput)?.let { return it }
         }
 
         // F. General coordinates in text (e.g. "Destination: -34.6037, -58.3815" or "-34.6037, -58.3815 (Aeroparque)")
         val generalMatcher = COORD_REGEX.matcher(decoded)
         while (generalMatcher.find()) {
-            val lat = generalMatcher.group(1)?.toDoubleOrNull()
-            val lng = generalMatcher.group(2)?.toDoubleOrNull()
-            if (lat != null && lng != null && (lat != 0.0 || lng != 0.0) && isValidCoord(lat, lng)) {
-                return NavigationPayload(lat = lat, lng = lng, rawUri = rawInput)
-            }
+            payloadIfValid(
+                lat = generalMatcher.group(1)?.toDoubleOrNull(),
+                lng = generalMatcher.group(2)?.toDoubleOrNull(),
+                rawInput = rawInput,
+                rejectZero = true
+            )?.let { return it }
         }
 
-        // G. Plus Codes extraction (e.g. "87G8+2Q Buenos Aires" or "6PH57VP3+PR")
-        val plusCodePattern = Pattern.compile("([23456789CFGHJMPQRVWX]{4,8}\\+[23456789CFGHJMPQRVWX]{2,3}(?:[\\s,]+[^&?#]+)?)", Pattern.CASE_INSENSITIVE)
-        val plusMatcher = plusCodePattern.matcher(decoded)
-        if (plusMatcher.find()) {
-            val plusCode = plusMatcher.group(1)?.trim()
-            if (!plusCode.isNullOrBlank()) {
-                return NavigationPayload(query = plusCode, rawUri = rawInput)
+        // G. Plus Codes (e.g. "87G8+2Q Buenos Aires" or "6PH57VP3+PR")
+        // Must NOT use `decoded`: URLDecoder turns '+' into ' ' and breaks the code.
+        val keepPlus = decodeKeepingPlus(rawInput)
+        firstMatch(PLUS_CODE_REGEX, keepPlus)?.let { m ->
+            val code = m.group(1)?.uppercase()
+            if (!code.isNullOrBlank()) {
+                val locality = keepPlus.substring(m.end())
+                    .takeWhile { it != '&' && it != '?' && it != '#' }
+                    .replace('+', ' ')
+                    .trim(' ', ',')
+                val query = if (locality.isNotEmpty()) "$code $locality" else code
+                return NavigationPayload(query = query, rawUri = rawInput)
             }
         }
 
         // H. Fallback query string extraction (cleaning pluses and labels)
-        val queryExtractRegex = Pattern.compile("(?:q|daddr|destination|query)=([^&]+)", Pattern.CASE_INSENSITIVE)
-        val qMatcher = queryExtractRegex.matcher(decoded)
-        if (qMatcher.find()) {
+        firstMatch(QUERY_EXTRACT_REGEX, decoded)?.let { qMatcher ->
             var queryValue = qMatcher.group(1)?.trim()
             if (!queryValue.isNullOrBlank()) {
                 // If query is coordinates followed by label in parentheses, e.g. "-34.6037,-58.3815(Aeroparque)"
-                val parenCoordMatcher = COORD_REGEX.matcher(queryValue)
-                if (parenCoordMatcher.find()) {
-                    val lat = parenCoordMatcher.group(1)?.toDoubleOrNull()
-                    val lng = parenCoordMatcher.group(2)?.toDoubleOrNull()
-                    if (lat != null && lng != null && isValidCoord(lat, lng)) {
-                        return NavigationPayload(lat = lat, lng = lng, rawUri = rawInput)
-                    }
+                firstMatch(COORD_REGEX, queryValue)?.let { c ->
+                    payloadIfValid(lat = c.group(1)?.toDoubleOrNull(), lng = c.group(2)?.toDoubleOrNull(), rawInput = rawInput)?.let { return it }
                 }
                 queryValue = queryValue.replace('+', ' ').trim()
                 return NavigationPayload(query = queryValue, rawUri = rawInput)
@@ -258,9 +280,10 @@ object IntentParserHelper {
             return NavigationPayload(lat = lat, lng = lng)
         }
 
-        for (key in extras.keySet()) {
-            val value = extras.get(key)
-            if (value is String && value.isNotBlank()) {
+        for (key in extras.keySet().toList()) {
+            // getString() returns null for non-String values instead of touching unknown Parcelables
+            val value = extras.getString(key)
+            if (!value.isNullOrBlank()) {
                 val parsed = parseRawString(value)
                 if (parsed != null && parsed.isValid()) {
                     return parsed
@@ -269,6 +292,23 @@ object IntentParserHelper {
         }
 
         return null
+    }
+
+    private fun firstMatch(pattern: Pattern, text: String): Matcher? {
+        val matcher = pattern.matcher(text)
+        return if (matcher.find()) matcher else null
+    }
+
+    private fun payloadIfValid(
+        lat: Double?,
+        lng: Double?,
+        rawInput: String,
+        rejectZero: Boolean = false
+    ): NavigationPayload? {
+        if (lat == null || lng == null) return null
+        if (!isValidCoord(lat, lng)) return null
+        if (rejectZero && lat == 0.0 && lng == 0.0) return null
+        return NavigationPayload(lat = lat, lng = lng, rawUri = rawInput)
     }
 
     private fun normalizeLatLon(p1: Double, p2: Double, isYandexOrder: Boolean): Pair<Double, Double> {
@@ -290,6 +330,15 @@ object IntentParserHelper {
     private fun decode(input: String): String {
         return try {
             URLDecoder.decode(input, StandardCharsets.UTF_8.name())
+        } catch (_: Exception) {
+            input
+        }
+    }
+
+    /** Decodes %XX escapes but keeps literal '+' (needed for Plus Codes). */
+    private fun decodeKeepingPlus(input: String): String {
+        return try {
+            URLDecoder.decode(input.replace("+", "%2B"), StandardCharsets.UTF_8.name())
         } catch (_: Exception) {
             input
         }
