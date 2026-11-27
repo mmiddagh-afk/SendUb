@@ -1,5 +1,7 @@
 # Plan de implementación — fixes de la auditoría de SendUb
 
+> **Documento histórico de la versión 1.1.** Sus instrucciones de no compilar/no ejecutar tests no gobiernan la remediación 2.0: el usuario autorizó expresamente subagentes paralelos y tests el 14 de octubre de 2026. El plan vigente es [remediación 2.0](E:/Webs%20Uber/SendUb/docs/superpowers/plans/2026-10-14-remediacion.md).
+
 > **Para el agente que ejecuta este plan (Gemini Flash u otro).** Leé TODO este documento antes de tocar código.
 > Auditoría de origen: `C:\Users\mmidd\.gemini\antigravity\brain\39eaac6c-16ff-4937-a67a-d73f281beca0\sendub_audit.md`
 

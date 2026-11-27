@@ -14,11 +14,10 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
-    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <!-- Visibility of Navigation & Driver Apps (Android 11+) -->
     <queries>
@@ -65,13 +64,15 @@
     </queries>
 
     <application
-        android:allowBackup="true"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="SendUb"
         android:supportsRtl="true"
         android:theme="@style/Theme.SendUb"
-        android:usesCleartextTraffic="true"
+        android:usesCleartextTraffic="false"
         tools:targetApi="34">
 
         <!-- Main Configuration Activity (Jetpack Compose) -->
@@ -133,8 +134,6 @@
                 <data android:scheme="yandexmaps" />
                 <data android:scheme="dgis" />
                 <data android:scheme="petalmaps" />
-                <data android:scheme="here-route" />
-                <data android:scheme="here-location" />
             </intent-filter>
 
             <!-- 5. HTTP / HTTPS Maps Web URLs (Google, Yandex, Waze, 2GIS) -->
@@ -145,17 +144,43 @@
                 <data android:scheme="http" />
                 <data android:scheme="https" />
                 <data android:host="maps.google.com" />
-                <data android:host="www.google.com" android:pathPrefix="/maps" />
                 <data android:host="maps.app.goo.gl" />
-                <data android:host="goo.gl" android:pathPrefix="/maps" />
                 <data android:host="waze.com" />
                 <data android:host="www.waze.com" />
                 <data android:host="ul.waze.com" />
                 <data android:host="maps.yandex.ru" />
-                <data android:host="yandex.ru" android:pathPrefix="/maps" />
                 <data android:host="maps.yandex.com" />
                 <data android:host="2gis.ru" />
                 <data android:host="2gis.com" />
+            </intent-filter>
+            <!-- Hosts with restricted paths MUST be separate from unrestricted hosts. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:scheme="http" />
+                <data android:host="www.google.com" />
+                <data android:pathPrefix="/maps" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:scheme="http" />
+                <data android:host="goo.gl" />
+                <data android:pathPrefix="/maps" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:scheme="http" />
+                <data android:host="yandex.ru" />
+                <data android:host="yandex.com" />
+                <data android:pathPrefix="/maps" />
             </intent-filter>
 
             <!-- 6. Plain text sharing fallback -->
@@ -172,7 +197,13 @@
             android:enabled="true"
             android:exported="false"
             android:stopWithTask="false"
-            android:foregroundServiceType="connectedDevice|dataSync" />
+            android:foregroundServiceType="connectedDevice" />
+
+        <activity
+            android:name=".NavigationLaunchActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@style/Theme.SendUb.Transparent" />
 
         <!-- Accessibility Service for Automatic Sniffing (Yango / Uber Explicit Maps) -->
         <service

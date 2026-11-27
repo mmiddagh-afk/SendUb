@@ -7,6 +7,28 @@ import org.junit.Test
 
 class IntentParserHelperTest {
 
+    @Test fun integerGeoCoordinates() { assertCoords("geo:-16,-68", -16.0, -68.0) }
+    @Test fun rejectsOutOfRangePayloadEvenWithQuery() {
+        org.junit.Assert.assertFalse(NavigationPayload(lat = 999.0, lng = 999.0, query = "Destino").isValid())
+    }
+    @Test fun rejectsUnpairedAndNonFiniteCoordinates() {
+        org.junit.Assert.assertFalse(NavigationPayload(lat = 1.0, query = "Destino").isValid())
+        org.junit.Assert.assertFalse(NavigationPayload(lat = Double.NaN, lng = 2.0).isValid())
+        org.junit.Assert.assertFalse(NavigationPayload(lat = 1.0, lng = Double.POSITIVE_INFINITY).isValid())
+    }
+    @Test fun rejectsInvalidJsonCoordinates() {
+        assertNull(NavigationPayload.fromJson("{\"lat\":999,\"lng\":999}"))
+    }
+    @Test fun plusCodeLiteralDirectionsDestination() {
+        assertQuery("https://www.google.com/maps/dir/Casa/87G8+2Q+Buenos+Aires/", "87G8+2Q Buenos Aires")
+    }
+    @Test fun invalidCoordinatesCannotBecomeQuery() {
+        assertNull(IntentParserHelper.parseRawString("geo:0,0?q=999,999"))
+    }
+    @Test fun directionsNeverFallBackToOriginOrCamera() {
+        assertNull(IntentParserHelper.parseRawString("https://www.google.com/maps/dir/-16,-68//@-17,-69,12z"))
+    }
+
     private val delta = 1e-6
 
     private fun assertCoords(input: String, expectedLat: Double, expectedLng: Double) {
@@ -145,6 +167,41 @@ class IntentParserHelperTest {
             targetApp = NavigationPayload.TARGET_WAZE,
             rawUri = "geo:-34.6,-58.4"
         )
-        assertEquals(original, NavigationPayload.fromJson(original.toJson()))
+        assertEquals(original.copy(rawUri = null), NavigationPayload.fromJson(original.toJson()))
+        org.junit.Assert.assertFalse(original.toJson().contains("rawUri"))
+    }
+
+    @Test fun invalidQueryLengthsAndControls() {
+        org.junit.Assert.assertFalse(NavigationPayload(query = "a".repeat(513)).isValid())
+        org.junit.Assert.assertFalse(NavigationPayload(query = "Destino\nOtro").isValid())
+    }
+    @Test fun normalizeTargetOnWire() {
+        assertEquals("waze", NavigationPayload.fromJson("{\"query\":\"Destino\",\"targetApp\":\" WAZE \"}")!!.targetApp)
+        assertEquals("maps", NavigationPayload.fromJson("{\"query\":\"Destino\",\"targetApp\":\"evil\"}")!!.targetApp)
+    }
+    @Test fun incompleteYandexDestinationNeverFallsBackToOrigin() {
+        assertNull(IntentParserHelper.parseRawString("yandexnavi://build_route_on_map?lat_to=999&lon_to=999&lat=-16&lon=-68"))
+        assertNull(IntentParserHelper.parseRawString("yandexnavi://build_route_on_map?lat_to=-16&lat=-17&lon=-69"))
+    }
+    @Test fun multiCoordinateFreeTextIsAmbiguous() {
+        assertNull(IntentParserHelper.parseRawString("Origen -16,-68 Destino -17,-69"))
+    }
+    @Test fun unsupportedWebsiteIsNotNavigationDestination() {
+        assertNull(IntentParserHelper.parseRawString("https://evil.example/?q=-16,-68"))
+    }
+    @Test fun streetNumbersCannotBecomeCoordinates() {
+        assertNull(IntentParserHelper.parseRawString("Calle 16 68"))
+    }
+    @Test fun manifestWazeUniversalLink() {
+        val payload = IntentParserHelper.parseRawString("https://ul.waze.com/ul?ll=-16,-68&navigate=yes")!!
+        assertEquals(-16.0, payload.lat!!, delta)
+        assertEquals(-68.0, payload.lng!!, delta)
+        assertEquals(NavigationPayload.TARGET_WAZE, payload.targetApp)
+    }
+    @Test fun manifestYandexComLink() {
+        assertCoords("https://maps.yandex.com/?ll=-68,-16", -16.0, -68.0)
+    }
+    @Test fun manifest2gisComLink() {
+        assertCoords("https://2gis.com/routeSearch/rsType/car/to/-68,-16", -16.0, -68.0)
     }
 }
